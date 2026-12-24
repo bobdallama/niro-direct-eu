@@ -235,11 +235,15 @@ async function main() {
         const tm = /<title[^>]*>([^<]*)<\/title>/i.exec(body);
         if (tm && tm[1].trim()) out.push("   page title: " + tm[1].trim().slice(0, 80));
         const sig = [];
-        for (const [lbl, rx] of [["has-code", /code=|\/redirect\b/i], ["error-word", /invalid|incorrect|not ?match|wrong|fail(ed|ure)?|locked|denied/i], ["password-word", /password|passwort|mot de passe|contrase/i], ["consent/terms", /consent|agree|terms|privacy|einwillig|datenschutz/i], ["captcha/robot", /captcha|recaptcha|hcaptcha|robot|unusual|abnormal|suspicious|blocked/i], ["login-form", /type=["']?password|name=["']?(username|email|user_id)/i], ["json", /^\s*[\[{]/]]) if (rx.test(body)) sig.push(lbl);
+        for (const [lbl, rx] of [["has-code", /code=|\/redirect\b/i], ["error-word", /invalid|incorrect|not ?match|wrong|fail(ed|ure)?|locked|denied/i], ["password-word", /password|passwort|mot de passe|contrase/i], ["consent/terms", /consent|agree|terms|privacy|einwillig|datenschutz/i], ["login-form", /type=["']?password|name=["']?(username|email|user_id)/i], ["json", /^\s*[\[{]/], ["spa-shell", /<app-root|ng-version|id=["']root["']|main\.[0-9a-f]+\.js|runtime\.[0-9a-f]+\.js|polyfills/i]]) if (rx.test(body)) sig.push(lbl);
+        // Report the exact "bot"-ish word that matched, since a harmless <meta name="robots"> trips it.
+        const botM = /captcha|recaptcha|hcaptcha|robots?|unusual|abnormal|suspicious|blocked/i.exec(body);
+        if (botM) sig.push('bot-word="' + botM[0] + '"');
         out.push("   page kind: " + (sig.join(", ") || "unrecognised"));
-        const plain = body.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-        const em = /(invalid|incorrect|not ?match|wrong|fail|locked|denied|unusual|captcha|consent|agree to)[^.]{0,90}/i.exec(plain);
-        if (em) out.push("   page text: " + em[0].trim().slice(0, 110));
+        out.push("   scripts=" + (body.match(/<script/gi) || []).length + ", metaRobots=" + (/name=["']robots["']/i.test(body) ? "yes" : "no"));
+        const plain = body.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+        if (plain) out.push("   visible text: " + plain.slice(0, 160));
+        else out.push("   visible text: (none \u2014 page is script/markup only)");
       }
       if (loc && /authorization|consent|web\/v1\/user/i.test(loc)) { out.push("Stopped: this looks like a one-time consent. Open the Kia app once, accept the terms, then try again."); return; }
       out.push("Stopped at sign-in. If the error says the password is wrong, re-check it; otherwise Kia may be blocking the automated sign-in.");
@@ -317,7 +321,7 @@ async function main() {
 
 await main();
 // Hide anything secret-looking from the result the tester copies.
-const hide = (t) => [CFB].reduce((x, v) => x.split(v).join("key"), t).replace(/[A-Za-z0-9+/=_-]{28,}/g, "hidden");
+const hide = (t) => [CFB].reduce((x, v) => x.split(v).join("key"), t).replace(/[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+/g, "email").replace(/[A-Za-z0-9+/=_-]{28,}/g, "hidden");
 const text = hide(out.join("\n"));
 if (await say("Results", text + "\n\nRead it over, then send it back with your country and the year of your Niro.", "Copy", "Close")) Pasteboard.copy(text);
 Script.complete();
