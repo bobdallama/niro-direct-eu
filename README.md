@@ -1,0 +1,19 @@
+# Niro Direct for Europe
+
+An early, in-development version of [Niro Direct](https://github.com/bobdallama/niro-direct) for Kia Niro EV owners in **Europe and the UK**. The US version is a free, unofficial iPhone app and widgets built with Scriptable.
+
+**This is not a finished app yet.** Kia's European service works differently from the US one, so the sign-in is being worked out first. There is only a test here for now.
+
+This is unofficial and not connected with Kia. Kia can change or block its service at any time, and use is at your own risk. See [CREDITS](CREDITS.md).
+
+## Testing
+- [status-check](status-check) — signs in on Kia's own page and shows what your car reports (read-only, no commands).
+
+## What works so far
+- Signing in on Kia's own page, so the app never sees your password.
+- Reading the car's status.
+
+## Not done yet
+- Lock, unlock, climate and charging.
+- The full app and widgets.
+- Keeping you signed in, so you don't sign in often.
