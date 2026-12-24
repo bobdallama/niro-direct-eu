@@ -215,6 +215,11 @@ async function main() {
     const a3 = await within(req("https://" + AUTH + "/auth/account/signin", { method: "POST", noRedirect: true, headers: { "User-Agent": UA_WEB, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9", "Accept-Language": "en-GB,en;q=0.9", "Content-Type": "application/x-www-form-urlencoded", Cookie: mergeCookies(a1.cookies, a2.cookies) }, body: form }), 35);
     const loc = header(a3.headers, "location");
     code = loc ? qp(loc, "code") : null;
+    // Kia may return the code inside a 200 HTML page (a JS/meta redirect) rather than a 302.
+    if (!code && a3.text) {
+      const bm = /https?:\/\/[^"'<>\s]*[?&]code=([A-Za-z0-9._%-]{8,})/i.exec(a3.text) || /[?&]code=([A-Za-z0-9._%-]{12,})/.exec(a3.text);
+      if (bm) code = decodeURIComponent(bm[1]);
+    }
     if (!code) {
       // Diagnostics (no secrets): show where Kia redirected and any error, so we can tell a wrong
       // password apart from a server block apart from a format problem.
@@ -224,6 +229,18 @@ async function main() {
       out.push("   sign-in HTTP " + a3.code + "; cookies: authorize=" + ((a1.cookies || "").split(";").filter(Boolean).length) + ", certs=" + ((a2.cookies || "").split(";").filter(Boolean).length) + "; RSA key kid " + (cert.kid ? "yes" : "no"));
       if (loc) out.push("   redirect \u2192 " + where(loc)); else out.push("   (no redirect header; body " + (a3.text ? a3.text.length + " chars" : "empty") + ")");
       if (er || ed) out.push("   error: " + [er, ed].filter(Boolean).join(" \u2014 "));
+      // If Kia returned a page instead of a redirect, work out what page it is (no personal data).
+      if (!loc && a3.text) {
+        const body = a3.text;
+        const tm = /<title[^>]*>([^<]*)<\/title>/i.exec(body);
+        if (tm && tm[1].trim()) out.push("   page title: " + tm[1].trim().slice(0, 80));
+        const sig = [];
+        for (const [lbl, rx] of [["has-code", /code=|\/redirect\b/i], ["error-word", /invalid|incorrect|not ?match|wrong|fail(ed|ure)?|locked|denied/i], ["password-word", /password|passwort|mot de passe|contrase/i], ["consent/terms", /consent|agree|terms|privacy|einwillig|datenschutz/i], ["captcha/robot", /captcha|recaptcha|hcaptcha|robot|unusual|abnormal|suspicious|blocked/i], ["login-form", /type=["']?password|name=["']?(username|email|user_id)/i], ["json", /^\s*[\[{]/]]) if (rx.test(body)) sig.push(lbl);
+        out.push("   page kind: " + (sig.join(", ") || "unrecognised"));
+        const plain = body.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+        const em = /(invalid|incorrect|not ?match|wrong|fail|locked|denied|unusual|captcha|consent|agree to)[^.]{0,90}/i.exec(plain);
+        if (em) out.push("   page text: " + em[0].trim().slice(0, 110));
+      }
       if (loc && /authorization|consent|web\/v1\/user/i.test(loc)) { out.push("Stopped: this looks like a one-time consent. Open the Kia app once, accept the terms, then try again."); return; }
       out.push("Stopped at sign-in. If the error says the password is wrong, re-check it; otherwise Kia may be blocking the automated sign-in.");
       return;
