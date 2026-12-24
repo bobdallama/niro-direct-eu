@@ -1,83 +1,166 @@
 # Niro EU status test
 
-For a **Niro EV owner in Europe or the UK** with an iPhone. It signs you in on Kia's own page and shows what your car reports, to confirm a European version of Niro Direct can read a Niro.
+For a **Niro EV owner in Europe or the UK** with an iPhone. It signs in to Kia Connect and shows what your car reports, to confirm a European version of Niro Direct can read a Niro.
 
-**You sign in on Kia's own page.** This script never sees, asks for or saves your email, password or sign-in code. **It only reads.** It can't lock, unlock or start anything.
+**You type your Kia email and password into the script, on your own phone.** The password is encrypted on your phone (with Kia's own public key) *before it is sent*, and goes **only to Kia**. The script never sends your email, password or any token anywhere else, and never shows them in its result. **It only reads.** It can't lock, unlock or start anything.
+
+Your email and password can be saved in this phone's Keychain so you don't retype them. Nothing is saved anywhere else, and nothing leaves the phone except the encrypted password to Kia.
 
 The results are the car's battery, charging, range, doors and so on, plus how old the reading is. Long values and your car's VIN are hidden. Read it over before you share it.
 
-This is unofficial and not connected with Kia. The sign-in is reused from [egmp-bluelink](https://github.com/andyfase/egmp-bluelink-scriptable) (MIT); see [CREDITS](../CREDITS.md).
+This is unofficial and not connected with Kia. The sign-in (device stamp, RSA password encryption and token exchange) is reused from [egmp-bluelink](https://github.com/andyfase/egmp-bluelink-scriptable) (MIT); see [CREDITS](../CREDITS.md).
 
 ## How to run it
 1. Install the free **Scriptable** app from the App Store.
 2. Copy the code below (tap the copy button in its corner).
 3. Open Scriptable, tap **+**, paste the code, and tap the play button.
-4. Tap **Start**, then sign in on Kia's page. When it goes blank or shows an error, tap **Done** at the top right.
+4. Tap **Start**, type your Kia email and password, and let it run.
 5. Tap **Copy** and send the results back, with your country and the year of your Niro.
-
-Not in the UK? Change `const COUNTRY = "gb";` near the top to your country code, such as `de` or `fr`.
 
 You can delete the script afterward. Signing in here changes nothing on your account.
 
 ```js
+(async()=>{
 // Niro EU status test. For a Niro EV owner in Europe or the UK.
-// You sign in on KIA'S OWN page. This script never sees, asks for or saves your email, password or sign-in code.
+// You type your Kia email and password INTO THIS SCRIPT, on your own phone.
+// The password is encrypted on your phone (RSA, with Kia's own public key) before it leaves,
+// and is sent ONLY to Kia's sign-in server. This script never sends your email, password
+// or any token anywhere else, and never shows them in its result.
 // It reads your car's status. It sends NO commands: it can't lock, unlock or start anything.
-// The sign-in method is reused from egmp-bluelink by Andy Fase (MIT), https://github.com/andyfase/egmp-bluelink-scriptable
+// Your email and (encrypted-on-send) password can be saved in the iOS Keychain on this phone,
+// so you don't retype them. Nothing is saved anywhere else.
+// The sign-in method (device stamp + RSA password + token exchange) is reused from
+// egmp-bluelink by Andy Fase (MIT): https://github.com/andyfase/egmp-bluelink-scriptable
 const DOM = "https://prd.eu-ccapi.kia.com:8080", AUTH = "idpconnect-eu.kia.com", CCI = "https://cci-api-eu.kia.com";
 const APP_ID = "a2b8469b-30a3-4361-8e13-6fceea8fbe74", SVC_ID = "fdc85c00-0a2f-4c64-bcb4-2cfb1500730a";
 const CCI_ID = "01b36c86-79e8-486c-8009-15f2ad88d670", REDIRECT = "https://oneapp.kia.com/redirect";
 const CFB = "wLTVxwidmH8CfJYBWSnHD6E0huk0ozdiuygB4hLkM5XCgzAL1Dk5sE36d/bx5PFMbZs=";
-const COUNTRY = "gb"; // gb for the UK; change to de, fr, etc. elsewhere
+const COUNTRY = "de"; // egmp uses "de" EU-wide and the tester confirmed it works; no personal data.
+const UA_WEB = "Mozilla/5.0 (Linux; Android 4.1.1; Galaxy Nexus Build/JRO03C) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19_CCS_APP_AOS";
+const KC_USER = "niro-eu-user", KC_PASS = "niro-eu-pass";
 const wait = (s) => new Promise((r) => Timer.schedule(s * 1000, false, r));
 const within = (p, s) => Promise.race([p, wait(s).then(() => { throw new Error("no answer in " + s + "s"); })]);
-const qp = (u, k) => { const m = new RegExp("[?&]" + k + "=([^&]+)").exec(String(u)); return m ? decodeURIComponent(m[1]) : null; };
+const qp = (u, k) => { const m = new RegExp("[?&]" + k + "=([^&]*)").exec(String(u)); return m ? decodeURIComponent(m[1]) : null; };
 const ranHex = (n) => Array.from({ length: n }, () => Math.floor(16 * Math.random()).toString(16)).join("");
 const tz = (() => { const o = new Date().getTimezoneOffset(), t = Math.abs(o); return (o < 0 ? "+" : "-") + ("0" + Math.floor(t / 60)).slice(-1); })();
-// The device stamp: appId:timestamp XOR the app key, base64. Reused from egmp-bluelink (MIT).
+
+// --- device stamp: appId:unixSeconds XOR the app key, base64. Reused from egmp-bluelink (MIT). ---
 function stamp() {
   const s = APP_ID + ":" + Math.floor(Date.now() / 1000);
   const a = Data.fromString(s).getBytes(), n = Data.fromBase64String(CFB).getBytes(), L = Math.min(a.length, n.length), r = [];
   for (let i = 0; i < L; i++) r.push((a[i] ^ n[i]) & 255);
   return Data.fromBytes(r).toBase64String();
 }
+
+// --- RSA PKCS#1 v1.5 password encryption, pure JS. Reused from egmp-bluelink (MIT). ---
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64MAP = (() => { const m = new Map(); for (let i = 0; i < B64.length; i++) m.set(B64[i], i); return m; })();
+function b64urlBytes(e) { // base64url -> byte array
+  const t = String(e).replace(/-/g, "+").replace(/_/g, "/");
+  const i = t.padEnd(t.length + ((4 - t.length % 4) % 4), "=");
+  const n = []; let s = 0, r = 0;
+  for (const ch of i) { if (ch === "=") break; const v = B64MAP.get(ch); if (typeof v !== "number") throw new Error("bad base64 char"); s = (s << 6) | v; r += 6; if (r >= 8) { r -= 8; n.push((s >> r) & 255); } }
+  return n;
+}
+const toHex = (e) => Array.from(e).map((b) => (b & 255).toString(16).padStart(2, "0")).join("");
+const toBig = (e) => e.length === 0 ? 0n : BigInt("0x" + toHex(e));
+const nzByte = () => { let e = 0; while (e === 0) e = Math.floor(255 * Math.random()) + 1; return e; };
+function utf8(e) { const t = []; for (const ch of e) { const c = ch.codePointAt(0); if (c <= 127) t.push(c); else if (c <= 2047) { t.push(192 | (c >> 6), 128 | (c & 63)); } else if (c <= 65535) { t.push(224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63)); } else { t.push(240 | (c >> 18), 128 | ((c >> 12) & 63), 128 | ((c >> 6) & 63), 128 | (c & 63)); } } return t; }
+function modPow(base, exp, mod) { if (mod <= 0n) throw new Error("bad modulus"); let a = 1n, n = base % mod, s = exp; while (s > 0n) { if (s & 1n) a = (a * n) % mod; s >>= 1n; n = (n * n) % mod; } return a; }
+function i2osp(x, len) { const o = new Array(len).fill(0); let a = x; for (let i = len - 1; i >= 0; i--) { o[i] = Number(a & 0xffn); a >>= 8n; } if (a !== 0n) throw new Error("integer too large"); return o; }
+function rsaEncrypt(password, cert) {
+  if (!cert || !cert.n || !cert.e) throw new Error("certificate missing modulus or exponent");
+  const n = toBig(b64urlBytes(cert.n)), e = toBig(b64urlBytes(cert.e));
+  const k = Math.ceil((n === 0n ? 0 : n.toString(2).length) / 8);
+  const msg = utf8(password);
+  if (msg.length > k - 11) throw new Error("password too long for RSA");
+  const psLen = k - msg.length - 3, em = new Array(k);
+  em[0] = 0; em[1] = 2; for (let i = 0; i < psLen; i++) em[2 + i] = nzByte(); em[2 + psLen] = 0;
+  for (let i = 0; i < msg.length; i++) em[3 + psLen + i] = msg[i];
+  const c = modPow(toBig(em), e, n);
+  return { hex: toHex(i2osp(c, k)), kid: cert.kid };
+}
+
+// --- headers ---
 const cciHeaders = (device, extra) => Object.assign({ "client-id": "com.kia.oneapp.eu", "client-name": "kia", "client-version": "1.3.3", "client-os-code": "ios", "client-os-version": "27", "client-device-id": device, "client-device-model": "iPhone", "client-notification-provider-type": "IOS_APPSTORE", locale: "EN", timezone: "Europe/London", Accept: "application/json", "Accept-Language": "en", "User-Agent": "okhttp/3.14.9" }, extra || {});
 const spaHeaders = (device, token) => ({ "User-Agent": "okhttp/3.14.9", offset: tz, "ccsp-service-id": SVC_ID, "ccsp-application-id": APP_ID, "ccsp-device-id": device, Stamp: stamp(), Authorization: token, "Content-Type": "application/json" });
+const cookieHeader = (resp) => { if (!resp || !resp.cookies) return ""; return resp.cookies.map((c) => c.name + "=" + c.value).join("; "); };
+const mergeCookies = (a, b) => { const m = new Map(); for (const s of [a, b]) if (s) for (const part of s.split(";")) { const t = part.trim(); const i = t.indexOf("="); if (i > 0) m.set(t.slice(0, i).trim(), t.slice(i + 1).trim()); } return Array.from(m.entries()).map(([k, v]) => k + "=" + v).join("; "); };
+const header = (hdrs, name) => { if (!hdrs) return null; if (Object.prototype.hasOwnProperty.call(hdrs, name)) return hdrs[name]; const l = name.toLowerCase(); for (const k of Object.keys(hdrs)) if (k.toLowerCase() === l) return hdrs[k]; return null; };
+
 async function req(url, opt) {
-  const r = new Request(url); r.timeoutInterval = 30; r.method = opt.method || "GET"; r.headers = opt.headers;
+  opt = opt || {};
+  const r = new Request(url); r.timeoutInterval = opt.timeout || 30; r.method = opt.method || (opt.body !== undefined ? "POST" : "GET"); r.headers = opt.headers || {};
   if (opt.body !== undefined) r.body = opt.body;
+  if (opt.noRedirect) r.onRedirect = () => null;
   const text = await r.loadString(); let j = null; try { j = JSON.parse(text); } catch (e) {}
-  return { code: r.response ? r.response.statusCode : 0, j: j, text: text };
+  return { code: r.response ? r.response.statusCode : 0, headers: r.response ? r.response.headers : {}, cookies: cookieHeader(r.response), j, text };
 }
+
 const out = ["Niro EU status test, iOS " + Device.systemVersion()];
-const err = (o) => o && o.j && (o.j.error || o.j.errorMessage || (o.j.resMsg && o.j.resMsg.errorMessage) || o.j.message) || (o ? o.code : "?");
+const errOf = (o) => (o && o.j && (o.j.error_description || o.j.error || o.j.errorMessage || (o.j.resMsg && o.j.resMsg.errorMessage) || o.j.message)) || (o ? "HTTP " + o.code : "?");
 const say = async (t, m, yes, no) => { const a = new Alert(); a.title = t; a.message = m; a.addAction(yes || "OK"); if (no) a.addCancelAction(no); return (await a.presentAlert()) === 0; };
+
+async function creds() {
+  const kc = Keychain;
+  let user = kc.contains(KC_USER) ? kc.get(KC_USER) : "";
+  let pass = kc.contains(KC_PASS) ? kc.get(KC_PASS) : "";
+  const a = new Alert();
+  a.title = "Kia sign-in";
+  a.message = "Type your Kia Connect email and password. They stay on this phone; the password is encrypted before it's sent, and goes only to Kia.";
+  a.addTextField("Email", user); a.addSecureTextField("Password", pass);
+  a.addAction(user || pass ? "Use saved / Sign in" : "Sign in"); a.addCancelAction("Cancel");
+  if ((await a.presentAlert()) !== 0) return null;
+  user = a.textFieldValue(0).trim(); pass = a.textFieldValue(1);
+  if (!user || !pass) { await say("Missing", "Email and password are both needed.", "OK"); return null; }
+  if (await say("Save on this phone?", "Keep your email and password in this phone's Keychain so you don't retype them next time? They never leave this phone except the encrypted password to Kia.", "Save", "Don't save")) { kc.set(KC_USER, user); kc.set(KC_PASS, pass); }
+  return { user, pass };
+}
+
 async function main() {
-  if (!(await say("Niro EU status test", "You'll sign in on Kia's own page. This script never sees your email, password or sign-in code.\n\nIt reads your car's status and sends no commands. After you sign in, the page goes blank or shows an error. Tap Done at the top right.", "Start", "Cancel"))) return;
-  // 1. Register a device, with the stamp.
+  if (!(await say("Niro EU status test", "This reads your car's status and sends NO commands. You'll type your Kia email and password next; the password is encrypted on this phone and sent only to Kia.", "Start", "Cancel"))) return;
+  const cr = await creds(); if (!cr) { out.push("Cancelled before sign-in."); return; }
+
+  // 1. Register a device (with the stamp).
   let device;
   try {
     const d = await within(req(DOM + "/api/v1/spa/notifications/register", { method: "POST", headers: { "User-Agent": "okhttp/3.14.9", offset: tz, "ccsp-service-id": SVC_ID, "ccsp-application-id": APP_ID, Stamp: stamp(), "Content-Type": "application/json" }, body: JSON.stringify({ pushRegId: ranHex(22) + ":" + ranHex(63) + "-" + ranHex(55), pushType: "APNS", uuid: UUID.string().toLowerCase() }) }), 35);
     device = d.j && d.j.resMsg && d.j.resMsg.deviceId;
-    out.push("1. Device registered: " + (device ? "yes" : "no (" + err(d) + ")"));
+    out.push("1. Device registered: " + (device ? "yes" : "no (" + errOf(d) + ")"));
     if (!device) { out.push("Stopped: Kia refused the device registration."); return; }
   } catch (e) { out.push("1. Device registered: failed, " + String(e && e.message || e)); return; }
-  // 2. Sign in, in Kia's page.
-  let code = null; const w = new WebView();
-  w.shouldAllowRequest = (r) => { const c = qp(r.url, "code"); if (c && String(r.url).indexOf(REDIRECT) === 0) { code = c; return false; } return true; };
-  try { await w.loadURL("https://" + AUTH + "/auth/api/v2/user/oauth2/authorize?response_type=code&client_id=" + CCI_ID + "&redirect_uri=" + encodeURIComponent(REDIRECT) + "&lang=en&state=ccsp&country=" + COUNTRY); } catch (e) {}
-  await w.present(true);
-  out.push("2. Signed in and got a code: " + (code ? "yes" : "no"));
-  if (!code) { out.push("Stopped: no code came back."); return; }
-  // 3. Code to a first token.
+
+  // 2. Sign in with the password (RSA-encrypted), get an auth code. No browser.
+  let code = null;
+  try {
+    // 2a. Open the authorize endpoint to get a session + cookies.
+    const authUrl = "https://" + AUTH + "/auth/api/v2/user/oauth2/authorize?response_type=code&client_id=" + CCI_ID + "&redirect_uri=" + encodeURIComponent(REDIRECT) + "&lang=en&state=ccsp&country=" + COUNTRY;
+    const a1 = await within(req(authUrl, { headers: { "User-Agent": UA_WEB, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9", "Accept-Language": "en-GB,en;q=0.9" } }), 35);
+    // 2b. Fetch Kia's RSA public key.
+    const a2 = await within(req("https://" + AUTH + "/auth/api/v1/accounts/certs", { headers: { "User-Agent": UA_WEB, Accept: "application/json, text/plain, */*", "Accept-Language": "en-GB,en;q=0.9", Cookie: a1.cookies } }), 35);
+    const cert = a2.j && (a2.j.retValue && a2.j.retValue.n ? a2.j.retValue : (a2.j.n ? a2.j : null));
+    if (!cert || !cert.n || !cert.e) { out.push("2. Signed in and got a code: no (no RSA key: " + errOf(a2) + ")"); out.push("Stopped before sign-in."); return; }
+    // 2c. Encrypt the password and post the sign-in form.
+    const enc = rsaEncrypt(cr.pass, cert);
+    const form = ["client_id=" + encodeURIComponent(CCI_ID), "encryptedPassword=true", "password=" + encodeURIComponent(enc.hex), "redirect_uri=" + encodeURIComponent(REDIRECT), "scope=", "nonce=", "state=ccsp", "username=" + encodeURIComponent(cr.user), "connector_session_key=", "kid=" + encodeURIComponent(enc.kid || cert.kid || ""), "_csrf="].join("&");
+    const a3 = await within(req("https://" + AUTH + "/auth/account/signin", { method: "POST", noRedirect: true, headers: { "User-Agent": UA_WEB, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9", "Accept-Language": "en-GB,en;q=0.9", "Content-Type": "application/x-www-form-urlencoded", Cookie: mergeCookies(a1.cookies, a2.cookies) }, body: form }), 35);
+    const loc = header(a3.headers, "location") || header(a3.headers, "Location");
+    code = loc ? qp(loc, "code") : null;
+    if (!code && loc && /authorization|consent|web\/v1\/user/i.test(loc)) { out.push("2. Signed in and got a code: no (account needs a one-time consent in the Kia app/website first)"); out.push("Stopped: open the Kia app once, accept the terms, then try again."); return; }
+    out.push("2. Signed in and got a code: " + (code ? "yes" : "no (" + (a3.code === 302 ? "no code in redirect" : errOf(a3)) + ")"));
+    if (!code) { out.push("Stopped at sign-in. Double-check the email and password."); return; }
+  } catch (e) { out.push("2. Signed in and got a code: failed, " + String(e && e.message || e)); return; }
+
+  // 3. Code -> first token.
   let tok;
   try {
     const t = await within(req(CCI + "/domain/api/v1/auth/token?code=" + encodeURIComponent(code), { method: "POST", headers: cciHeaders(device) }), 35);
     tok = t.j;
-    out.push("3. First token: " + (tok && tok.accessToken ? "yes" : "no (" + err(t) + ")"));
+    out.push("3. First token: " + (tok && tok.accessToken ? "yes" : "no (" + errOf(t) + ")"));
     if (!(tok && tok.accessToken)) { out.push("Stopped at the first token."); return; }
   } catch (e) { out.push("3. First token: failed, " + String(e && e.message || e)); return; }
-  // 4. First token to a car token.
+
+  // 4. First token -> car token.
   let ccs;
   try {
     const h = cciHeaders(device, { Authentication: tok.nonCcsToken || "", authorization: "Bearer " + String(tok.accessToken).replace(/^Bearer\s+/i, "") });
@@ -85,33 +168,38 @@ async function main() {
     const x = await within(req(CCI + "/domain/api/v1/auth/token-exchange?serviceType=CCS", { method: "POST", headers: h }), 35);
     const a = x.j && (x.j.accessToken || x.j.ccsAccessToken);
     ccs = a ? "Bearer " + String(a).replace(/^Bearer\s+/i, "") : null;
-    out.push("4. Car token: " + (ccs ? "yes" : "no (" + err(x) + ")"));
+    out.push("4. Car token: " + (ccs ? "yes" : "no (" + errOf(x) + ")"));
     if (!ccs) { out.push("Stopped at the car token."); return; }
   } catch (e) { out.push("4. Car token: failed, " + String(e && e.message || e)); return; }
-  // 5. The car list.
+
+  // 5. Car list.
   let car;
   try {
     const v = await within(req(DOM + "/api/v1/spa/vehicles", { headers: spaHeaders(device, ccs) }), 35);
-    const cars = v.j && v.j.resMsg && v.j.resMsg.vehicles || [];
-    out.push("5. Cars found: " + cars.length + (cars.length ? " (" + cars.map((c) => (c.type || "?")).join(", ") + ")" : " (" + err(v) + ")"));
+    const cars = (v.j && v.j.resMsg && v.j.resMsg.vehicles) || [];
+    out.push("5. Cars found: " + cars.length + (cars.length ? " (" + cars.map((c) => (c.type || c.vehicleName || "?")).join(", ") + ")" : " (" + errOf(v) + ")"));
     if (!cars.length) { out.push("Stopped: the key reached Kia but found no car."); return; }
     car = cars[0];
   } catch (e) { out.push("5. Cars found: failed, " + String(e && e.message || e)); return; }
-  // 6. The car's status. Shows the shape, so we learn what a Niro sends. Long values and the VIN are hidden.
+
+  // 6. Car status. Shows the shape so we learn what a Niro sends. Long values and the VIN are hidden.
   try {
     const id = car.vehicleId || car.vehicleKey || car.id;
-    const s = await within(req(DOM + "/api/v1/spa/vehicles/" + encodeURIComponent(id) + "/ccs2/carstatus/latest", { headers: Object.assign(spaHeaders(device, ccs), { ccuCCS2ProtocolSupport: String(car.ccuCCS2ProtocolSupport || 0) }) }), 40);
-    if (!(s.j && s.j.resMsg)) { out.push("6. Status: no (" + err(s) + ")"); return; }
+    const s = await within(req(DOM + "/api/v1/spa/vehicles/" + encodeURIComponent(id) + "/ccs2/carstatus/latest", { timeout: 40, headers: Object.assign(spaHeaders(device, ccs), { ccuCCS2ProtocolSupport: String(car.ccuCCS2ProtocolSupport || 0) }) }), 40);
+    if (!(s.j && s.j.resMsg)) { out.push("6. Status: no (" + errOf(s) + ")"); return; }
     out.push("6. Status: yes");
-    const keys = (o, p, acc) => { if (o && typeof o === "object" && acc.length < 60) Object.keys(o).forEach((k) => { const v = o[k]; if (v !== null && typeof v === "object") keys(v, p.concat(k), acc); else if (/soc|batter|charg|range|dte|distance|odo|door|lock|temp|tire|plug|ratio|remain/i.test(p.concat(k).join("."))) acc.push(p.slice(-2).concat(k).join(".") + ": " + v); }); return acc; };
-    out.push(...keys(s.j.resMsg, [], []).slice(0, 40));
+    const walk = (o, p, acc) => { if (o && typeof o === "object" && acc.length < 60) Object.keys(o).forEach((k) => { const v = o[k]; const path = p.concat(k); if (v !== null && typeof v === "object") walk(v, path, acc); else if (/soc|batter|charg|range|dte|distance|odo|door|lock|temp|tire|plug|ratio|remain/i.test(path.join("."))) acc.push(path.slice(-2).join(".") + ": " + v); }); return acc; };
+    out.push(...walk(s.j.resMsg, [], []).slice(0, 40));
   } catch (e) { out.push("6. Status: failed, " + String(e && e.message || e)); }
 }
+
 await main();
+// Hide anything secret-looking from the result the tester copies.
 const hide = (t) => [CFB].reduce((x, v) => x.split(v).join("key"), t).replace(/[A-Za-z0-9+/=_-]{28,}/g, "hidden");
 const text = hide(out.join("\n"));
 if (await say("Results", text + "\n\nRead it over, then send it back with your country and the year of your Niro.", "Copy", "Close")) Pasteboard.copy(text);
 Script.complete();
+})()
 ```
 
 If pasting doesn't work, download `Niro EU status test.scriptable` from this folder and open it in Scriptable.
