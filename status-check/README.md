@@ -4,7 +4,7 @@ For a **Niro EV owner in Europe or the UK** with an iPhone. It signs in to Kia C
 
 **You type your Kia email and password into the script, on your own phone.** The password is encrypted on your phone (with Kia's own public key) *before it is sent*, and goes **only to Kia**. The script never sends your email, password, PIN or any token anywhere else, and never shows them in its result.
 
-**Reading is free and changes nothing.** After the status, you can *optionally* test a command (lock, unlock, climate, charge). A command **does** change your car and needs your **Kia PIN** (the one you set for remote controls). By default the script sends no commands. Climate start is offered only if the car reports an EV battery, so it can't start on a non-EV.
+**Reading is free and changes nothing.** After the status, you can *optionally* test a command (lock, unlock, climate, charge). A command **does** change your car and needs your **Kia PIN** (the one you set for remote controls). By default the script sends no commands. Climate start is offered only if Kia lists the car as **fully electric** (an exact `EV` type), so it can't start on a plug-in or regular hybrid, where remote climate could run the gas engine.
 
 Your email, password and PIN can be saved in this phone's Keychain so you don't retype them. Nothing is saved anywhere else, and nothing leaves the phone except the encrypted password and the PIN to Kia.
 
@@ -159,6 +159,8 @@ async function poll(msgId) {
 }
 
 async function runCommand(label, path, body, pin) {
+  // Hard safety stop: a climate START never goes out unless the car is Kia-listed fully electric.
+  if (/temperature/.test(path) && body && body.command === "start" && !isElectric) return label + ": blocked (not a fully electric car)";
   await fetchControlToken(pin);
   const r = await within(req(DOM + "/api/v2/spa/vehicles/" + encodeURIComponent(vehicleId) + path, { method: "POST", headers: spaHeaders(device, controlToken, { ccuCCS2ProtocolSupport: ccs2 }), body: JSON.stringify(body) }), 35);
   const msgId = r.j && r.j.msgId;
@@ -254,11 +256,13 @@ async function main() {
     const s = await within(req(DOM + "/api/v1/spa/vehicles/" + encodeURIComponent(vehicleId) + "/ccs2/carstatus/latest", { timeout: 40, headers: spaHeaders(device, ccs, { ccuCCS2ProtocolSupport: ccs2 }) }), 40);
     if (!(s.j && s.j.resMsg)) { out.push("6. Status: no (" + errOf(s) + ")"); return; }
     out.push("6. Status: yes");
-    const flat = JSON.stringify(s.j.resMsg);
-    isElectric = /BatteryManagement|evModeRange|"Green"|batteryStatus|batteryRemain/i.test(flat);
     const walk = (o, p, acc) => { if (o && typeof o === "object" && acc.length < 60) Object.keys(o).forEach((k) => { const v = o[k]; const path = p.concat(k); if (v !== null && typeof v === "object") walk(v, path, acc); else if (/soc|batter|charg|range|dte|distance|odo|door|lock|temp|tire|plug|ratio|remain/i.test(path.join("."))) acc.push(path.slice(-2).join(".") + ": " + v); }); return acc; };
     out.push(...walk(s.j.resMsg, [], []).slice(0, 40));
-    out.push("Reports an EV battery: " + (isElectric ? "yes" : "no"));
+    // Climate start can run the engine on a hybrid, so allow it ONLY on a car Kia lists as
+    // fully electric: an exact "EV" type in the vehicle list. PHEV/HEV/unknown/missing = not electric.
+    const kiaType = String(car.type || "").trim().toUpperCase();
+    isElectric = kiaType === "EV";
+    out.push("Fully electric (Kia type): " + (isElectric ? "yes" : "no") + " (type=" + (car.type || "?") + ")");
   } catch (e) { out.push("6. Status: failed, " + String(e && e.message || e)); }
 
   // 7. Optional: test commands.
