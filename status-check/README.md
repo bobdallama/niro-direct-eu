@@ -4,7 +4,7 @@ For a **Niro EV owner in Europe or the UK** with an iPhone. It signs in to Kia C
 
 **You type your Kia email and password into the script, on your own phone.** The password is encrypted on your phone (with Kia's own public key) *before it is sent*, and goes **only to Kia**. The script never sends your email, password, PIN or any token anywhere else, and never shows them in its result.
 
-**Reading is free and changes nothing.** After the status, you can *optionally* test a command (lock, unlock, climate, charge). A command **does** change your car and needs your **Kia PIN** (the one you set for remote controls). By default the script sends no commands. Climate start is offered only if Kia lists the car as **fully electric** (an exact `EV` type), so it can't start on a plug-in or regular hybrid, where remote climate could run the gas engine.
+**Reading is free and changes nothing.** After the status, you can *optionally* test a command (lock, unlock, climate, charge). A command **does** change your car and needs your **Kia PIN** (the one you set for remote controls). By default the script sends no commands. Newer Kia cars use Kia's CCS2 service and older ones (such as a first-generation e-Niro) use the older service; the test reads either, but commands are offered only on a CCS2 car for now. Climate start is offered only if Kia lists the car as **fully electric** (an exact `EV` type), so it can't start on a plug-in or regular hybrid, where remote climate could run the gas engine.
 
 Your email, password and PIN can be saved in this phone's Keychain so you don't retype them. Nothing is saved anywhere else, and nothing leaves the phone except the encrypted password and the PIN to Kia.
 
@@ -139,7 +139,7 @@ async function getPin() {
 }
 
 // state shared across the run
-let device, ccs, car, vehicleId, ccs2, isElectric = false, controlToken = null;
+let device, ccs, car, vehicleId, ccs2, isElectric = false, ccs2Read = false, controlToken = null;
 
 async function fetchControlToken(pin) {
   if (controlToken) return controlToken;
@@ -215,9 +215,19 @@ async function main() {
     const a3 = await within(req("https://" + AUTH + "/auth/account/signin", { method: "POST", noRedirect: true, headers: { "User-Agent": UA_WEB, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9", "Accept-Language": "en-GB,en;q=0.9", "Content-Type": "application/x-www-form-urlencoded", Cookie: mergeCookies(a1.cookies, a2.cookies) }, body: form }), 35);
     const loc = header(a3.headers, "location");
     code = loc ? qp(loc, "code") : null;
-    if (!code && loc && /authorization|consent|web\/v1\/user/i.test(loc)) { out.push("2. Signed in and got a code: no (account needs a one-time consent in the Kia app/website first)"); out.push("Stopped: open the Kia app once, accept the terms, then try again."); return; }
-    out.push("2. Signed in and got a code: " + (code ? "yes" : "no (" + (a3.code === 302 ? "no code in redirect" : errOf(a3)) + ")"));
-    if (!code) { out.push("Stopped at sign-in. Double-check the email and password."); return; }
+    if (!code) {
+      // Diagnostics (no secrets): show where Kia redirected and any error, so we can tell a wrong
+      // password apart from a server block apart from a format problem.
+      const where = (u) => { try { const m = /^https?:\/\/([^\/?#]+)([^?#]*)(\?.*)?$/.exec(String(u)); const host = m ? m[1] : "?"; const path = m && m[2] ? m[2] : ""; const keys = m && m[3] ? m[3].slice(1).split("&").map((kv) => kv.split("=")[0]).join(",") : ""; return host + path + (keys ? " ?" + keys : ""); } catch (e) { return "?"; } };
+      const er = loc ? qp(loc, "error") : null, ed = loc ? qp(loc, "error_description") : null;
+      out.push("2. Signed in and got a code: no");
+      out.push("   sign-in HTTP " + a3.code + "; cookies: authorize=" + ((a1.cookies || "").split(";").filter(Boolean).length) + ", certs=" + ((a2.cookies || "").split(";").filter(Boolean).length) + "; RSA key kid " + (cert.kid ? "yes" : "no"));
+      if (loc) out.push("   redirect \u2192 " + where(loc)); else out.push("   (no redirect header; body " + (a3.text ? a3.text.length + " chars" : "empty") + ")");
+      if (er || ed) out.push("   error: " + [er, ed].filter(Boolean).join(" \u2014 "));
+      if (loc && /authorization|consent|web\/v1\/user/i.test(loc)) { out.push("Stopped: this looks like a one-time consent. Open the Kia app once, accept the terms, then try again."); return; }
+      out.push("Stopped at sign-in. If the error says the password is wrong, re-check it; otherwise Kia may be blocking the automated sign-in.");
+      return;
+    }
   } catch (e) { out.push("2. Signed in and got a code: failed, " + String(e && e.message || e)); return; }
 
   // 3. Code -> first token.
@@ -249,24 +259,41 @@ async function main() {
     car = cars[0];
     vehicleId = car.vehicleId || car.vehicleKey || car.id;
     ccs2 = String(car.ccuCCS2ProtocolSupport || 0);
+    out.push("   type=" + (car.type || "?") + ", ccuCCS2ProtocolSupport=" + (car.ccuCCS2ProtocolSupport === undefined ? "?" : car.ccuCCS2ProtocolSupport) + (car.protocolType !== undefined ? ", protocolType=" + car.protocolType : ""));
   } catch (e) { out.push("5. Cars found: failed, " + String(e && e.message || e)); return; }
 
-  // 6. Car status. Shows the shape so we learn what a Niro sends. Long values and the VIN are hidden.
+  // Climate start can run the engine on a hybrid, so allow it ONLY on a car Kia lists as
+  // fully electric: an exact "EV" type in the vehicle list. PHEV/HEV/unknown/missing = not electric.
+  isElectric = String(car.type || "").trim().toUpperCase() === "EV";
+  out.push("Fully electric (Kia type): " + (isElectric ? "yes" : "no") + " (type=" + (car.type || "?") + ")");
+
+  // 6. Car status. The newer cars use the CCS2 endpoint; an older Niro (first-gen e-Niro) uses the
+  // v1 one. Try CCS2 first, then fall back to v1 so either car still gives a reading. Shape varies;
+  // we just surface battery/charge/range/door fields. Long values and the VIN are hidden.
+  const walk = (o, p, acc) => { if (o && typeof o === "object" && acc.length < 60) Object.keys(o).forEach((k) => { const v = o[k]; const path = p.concat(k); if (v !== null && typeof v === "object") walk(v, path, acc); else if (/soc|batter|charg|range|dte|distance|odo|door|lock|temp|tire|plug|ratio|remain/i.test(path.join("."))) acc.push(path.slice(-2).join(".") + ": " + v); }); return acc; };
   try {
     const s = await within(req(DOM + "/api/v1/spa/vehicles/" + encodeURIComponent(vehicleId) + "/ccs2/carstatus/latest", { timeout: 40, headers: spaHeaders(device, ccs, { ccuCCS2ProtocolSupport: ccs2 }) }), 40);
-    if (!(s.j && s.j.resMsg)) { out.push("6. Status: no (" + errOf(s) + ")"); return; }
-    out.push("6. Status: yes");
-    const walk = (o, p, acc) => { if (o && typeof o === "object" && acc.length < 60) Object.keys(o).forEach((k) => { const v = o[k]; const path = p.concat(k); if (v !== null && typeof v === "object") walk(v, path, acc); else if (/soc|batter|charg|range|dte|distance|odo|door|lock|temp|tire|plug|ratio|remain/i.test(path.join("."))) acc.push(path.slice(-2).join(".") + ": " + v); }); return acc; };
-    out.push(...walk(s.j.resMsg, [], []).slice(0, 40));
-    // Climate start can run the engine on a hybrid, so allow it ONLY on a car Kia lists as
-    // fully electric: an exact "EV" type in the vehicle list. PHEV/HEV/unknown/missing = not electric.
-    const kiaType = String(car.type || "").trim().toUpperCase();
-    isElectric = kiaType === "EV";
-    out.push("Fully electric (Kia type): " + (isElectric ? "yes" : "no") + " (type=" + (car.type || "?") + ")");
+    if (s.j && s.j.resMsg) {
+      ccs2Read = true;
+      out.push("6. Status: yes (CCS2)");
+      out.push(...walk(s.j.resMsg, [], []).slice(0, 40));
+    } else {
+      // Fall back to the older (non-CCS2) read.
+      const o = await within(req(DOM + "/api/v1/spa/vehicles/" + encodeURIComponent(vehicleId) + "/status/latest", { timeout: 40, headers: spaHeaders(device, ccs, { ccuCCS2ProtocolSupport: ccs2 }) }), 40);
+      if (o.j && o.j.resMsg) {
+        out.push("6. Status: yes (older service, not CCS2) — CCS2 said: " + errOf(s));
+        out.push(...walk(o.j.resMsg, [], []).slice(0, 40));
+      } else {
+        out.push("6. Status: no (CCS2: " + errOf(s) + "; older: " + errOf(o) + ")");
+      }
+    }
   } catch (e) { out.push("6. Status: failed, " + String(e && e.message || e)); }
 
-  // 7. Optional: test commands.
+  // 7. Optional: test commands. Only offered when the CCS2 read worked, because the commands in
+  // this test use the CCS2 control endpoints. A car on the older service reads fine but its
+  // commands need a different path that isn't built yet.
   if (ccs && vehicleId) {
+    if (!ccs2Read) { out.push("Commands: not offered — your car uses Kia's older service, which needs a different command path (not built yet)."); return; }
     if (await say("Reading done", "Reading worked. Want to test a command (lock, unlock, climate, charge)? This will actually change your car and needs your Kia PIN.", "Test a command", "No, finish")) await actionsMenu();
   }
 }
