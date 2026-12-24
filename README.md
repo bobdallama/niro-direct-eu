@@ -9,13 +9,13 @@ Sign-in uses your Kia email and password, typed into the script on your own phon
 This is unofficial and not connected with Kia. Kia can change or block its service at any time, and use is at your own risk. See [CREDITS](CREDITS.md).
 
 ## Testing
-- [status-check](status-check) — signs in to Kia Connect and shows what your car reports (read-only, no commands).
+- [status-check](status-check) — signs in to Kia Connect, shows what your car reports, and can test a command (lock, unlock, climate, charge). Reading is free; a command only runs if you choose one and enter your Kia PIN.
 
 ## What works so far
 - Signing in with your Kia email and password, encrypted on your phone and sent only to Kia.
 - Reading the car's status.
+- Commands (lock, unlock, climate, charge) — being tested now.
 
 ## Not done yet
-- Lock, unlock, climate and charging.
 - The full app and widgets.
 - Keeping you signed in, so you don't sign in often.
